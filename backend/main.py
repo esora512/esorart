@@ -42,6 +42,8 @@ with closing(sqlite3.connect(DB)) as c:
         child INT REFERENCES images ON DELETE CASCADE, PRIMARY KEY(parent, child));
     CREATE TABLE IF NOT EXISTS comments(id INTEGER PRIMARY KEY, image_id INT NOT NULL REFERENCES images ON DELETE CASCADE,
         user_id INT NOT NULL REFERENCES users ON DELETE CASCADE, body TEXT NOT NULL, shape TEXT, created_at INT);
+    CREATE TABLE IF NOT EXISTS image_tags(image_id INT NOT NULL REFERENCES images ON DELETE CASCADE,
+        tag TEXT NOT NULL COLLATE NOCASE, PRIMARY KEY(image_id, tag));
     """)
     # branch: label for the branch of the graph that starts at this drawing. ALTER so existing DBs get it too
     try: c.execute("ALTER TABLE images ADD COLUMN branch TEXT")
@@ -147,9 +149,11 @@ def images(_=Depends(user)):
                 (SELECT COUNT(*) FROM comments WHERE image_id=images.id) comments
                 FROM images ORDER BY date DESC, id DESC""")
     edges = q("SELECT parent, child FROM edges")
+    tags = q("SELECT image_id, tag FROM image_tags ORDER BY tag")
     for r in rows:
         r.update(full=src(r["id"], "full"), thumb=src(r["id"], "thumb"),
-                 parents=[e["parent"] for e in edges if e["child"] == r["id"]])
+                 parents=[e["parent"] for e in edges if e["child"] == r["id"]],
+                 tags=[t["tag"] for t in tags if t["image_id"] == r["id"]])
     return rows
 
 
@@ -170,9 +174,20 @@ def set_parents(iid, parents):
         if p != iid: q("INSERT OR IGNORE INTO edges VALUES(?,?)", (p, iid))
 
 
+# a tag exists as long as some drawing has it; "Ink" and "ink" are the same tag, spelled the way it was first used
+def set_tags(iid, tags):
+    q("DELETE FROM image_tags WHERE image_id=?", (iid,))
+    for t in tags:
+        t = " ".join(t.split())[:40]
+        if not t: continue
+        known = q("SELECT tag FROM image_tags WHERE tag=? LIMIT 1", (t,), one=True)
+        q("INSERT OR IGNORE INTO image_tags VALUES(?,?)", (iid, known["tag"] if known else t))
+
+
 @app.post("/images")
 def upload(file: UploadFile = File(...), title: str = Form(""), description: str = Form(""),
-           date: str = Form(""), parents: str = Form("[]"), _=Depends(admin)):
+           date: str = Form(""), parents: str = Form("[]"), tags: str = Form("[]"),
+           branch: str = Form("", max_length=60), _=Depends(admin)):
     try: im = ImageOps.exif_transpose(Image.open(file.file)).convert("RGB")  # fixes sideways phone photos
     except Exception: raise HTTPException(400, "Unsupported image")
     date = date or time.strftime("%Y-%m-%d")
@@ -182,6 +197,8 @@ def upload(file: UploadFile = File(...), title: str = Form(""), description: str
                VALUES(?,?,?,?,?,?,?,?) RETURNING id""",
             (title or date, description, date, w, h, full, jpeg(im, 480), int(time.time())), one=True)["id"]
     set_parents(iid, json.loads(parents))
+    set_tags(iid, json.loads(tags))
+    name_branch(iid, branch)
     return {"id": iid}
 
 
@@ -190,12 +207,19 @@ class ImageEdit(BaseModel):
     description: str = ""
     date: str
     parents: list[int] = []
+    tags: Optional[list[str]] = None  # None = leave as they are
+    branch: Optional[str] = Field(None, max_length=60)  # same
 
 
 @app.patch("/images/{iid}")
 def edit(iid: int, b: ImageEdit, _=Depends(admin)):
+    old = q("SELECT branch FROM images WHERE id=?", (iid,), one=True)
+    if not old: raise HTTPException(404)
     q("UPDATE images SET title=?,description=?,date=? WHERE id=?", (b.title or b.date, b.description, b.date, iid))
     set_parents(iid, b.parents)
+    if b.tags is not None: set_tags(iid, b.tags)
+    # only a label that was changed: an untouched one still goes when the drawing is disconnected
+    if b.branch is not None and b.branch.strip() != (old["branch"] or ""): name_branch(iid, b.branch)
     return {"id": iid}
 
 
@@ -206,7 +230,8 @@ def delete_image(iid: int, _=Depends(admin)):
 
 
 # a branch label belongs to where the drawing hangs in the graph, so it goes when the drawing is disconnected
-def unbranch(iid): q("UPDATE images SET branch=NULL WHERE id=?", (iid,))
+def unbranch(iid): name_branch(iid, "")
+def name_branch(iid, name): q("UPDATE images SET branch=? WHERE id=?", (name.strip() or None, iid))
 
 
 class BranchIn(BaseModel):
@@ -215,7 +240,7 @@ class BranchIn(BaseModel):
 
 @app.put("/images/{iid}/branch")
 def set_branch(iid: int, b: BranchIn, _=Depends(admin)):
-    q("UPDATE images SET branch=? WHERE id=?", (b.name.strip() or None, iid))
+    name_branch(iid, b.name)
     return {"ok": True}
 
 

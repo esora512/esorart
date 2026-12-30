@@ -5,6 +5,7 @@ import { Badge, Button, CloseButton, Divider, Group, Paper, SegmentedControl, St
 import { mutate as refresh } from 'swr'
 import { Md, api, img, useApi } from './api'
 import ImageForm from './ImageForm'
+import { Tags } from './Tags'
 
 const COLORS = ['#ff6b6b', '#4dabf7', '#69db7c', '#ffd43b', '#da77f2', '#ff922b', '#3bc9db', '#f783ac']
 const TOOLS = [
@@ -125,6 +126,7 @@ export default function ImageView({ me, images }) {
         </Group>
         <Text size="xs" c="dimmed">{image.date}</Text>
         {image.description && <Md>{image.description}</Md>}
+        <Tags tags={image.tags} />
         </>}
         <Divider my="sm" />
 

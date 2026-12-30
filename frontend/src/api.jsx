@@ -28,6 +28,9 @@ export async function api(path, method = 'GET', body) {
 export const useApi = (path) => useSWR(path, api, { shouldRetryOnError: false })
 export const img = (path) => API + path
 
+// every tag in use, sorted
+export const allTags = (images) => [...new Set((images || []).flatMap((i) => i.tags || []))].sort((a, b) => a.localeCompare(b))
+
 // Markdown for descriptions; links open in a new tab. Raw HTML is not rendered.
 export const Md = ({ children }) => (
   <div className="md">

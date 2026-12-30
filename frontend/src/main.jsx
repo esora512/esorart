@@ -1,4 +1,5 @@
 import '@mantine/core/styles.css'
+import '@mantine/dates/styles.css'
 import './style.css'
 import { createRoot } from 'react-dom/client'
 import { MantineProvider } from '@mantine/core'

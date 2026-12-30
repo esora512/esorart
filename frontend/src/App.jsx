@@ -1,17 +1,24 @@
-import { useEffect } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Link, Route, Routes, useNavigate, useParams } from 'react-router'
 import { Anchor, Button, Center, Group, Stack, Text, Title } from '@mantine/core'
 import { mutate } from 'swr'
-import { TITLE, token, useApi } from './api'
+import { TITLE, allTags, token, useApi } from './api'
 import Feed from './Feed'
 import ImageView from './ImageView'
 import Graph from './Graph'
 import Admin from './Admin'
+import { TagFilter } from './Tags'
 
 export default function App() {
   const { data: me, isLoading } = useApi('/me')
   const { data: images } = useApi(me ? '/images' : null)
   const hasGraph = me?.is_admin || images?.some((i) => i.parents.length)
+  // tag filter, shared by the feed and the graph: only drawings that have all the selected tags
+  const [picked, setPicked] = useState([])
+  const tags = useMemo(() => allTags(images), [images])
+  const filter = useMemo(() => tags.filter((t) => picked.includes(t)), [tags, picked])
+  const shown = useMemo(() => images?.filter((i) => filter.every((t) => i.tags?.includes(t))), [images, filter])
+  const bar = <TagFilter tags={tags} value={filter} onChange={setPicked} />
   const nav = (to, label) => <Button component={Link} to={to} variant="subtle" size="compact-sm">{label}</Button>
 
   return (
@@ -32,9 +39,9 @@ export default function App() {
         <Route path="/admin" element={<Admin me={me} />} />
         {me ? (
           <>
-            <Route path="/" element={<Feed images={images} />} />
+            <Route path="/" element={<div className="page">{bar}<Feed images={shown} filter={filter} /></div>} />
             <Route path="/i/:id" element={<ImageView me={me} images={images} />} />
-            <Route path="/graph" element={<Graph me={me} images={images} />} />
+            <Route path="/graph" element={<div className="page">{bar}<Graph key={filter.join()} me={me} images={images} shown={shown} /></div>} />
           </>
         ) : (
           <Route path="*" element={!isLoading && <Locked />} />

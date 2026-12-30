@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { Button, Group } from '@mantine/core'
+import { Button, Center, Group, Text } from '@mantine/core'
 import { mutate as refresh } from 'swr'
 import { api, img } from './api'
 
@@ -9,10 +9,24 @@ const DAY = 200, LANE = 190 // px per day (down), px per branch (across)
 
 const day = (d) => (d ? Date.parse(d + 'T00:00:00Z') / 864e5 : NaN)
 
+// The drawings left by the tag filter, each linked to its nearest ancestors that are also left,
+// so a line of work stays connected when drawings in the middle of it are hidden.
+function bridge(images, shown) {
+  const by = new Map(images.map((i) => [i.id, i])), keep = new Set(shown.map((i) => i.id))
+  const near = (i, seen) => i.parents.flatMap((p) => {
+    if (seen.has(p) || !by.has(p)) return []
+    seen.add(p)
+    return keep.has(p) ? [p] : near(by.get(p), seen)
+  })
+  return shown.map((i) => ({ ...i, parents: near(i, new Set([i.id])), direct: i.parents }))
+}
+
 // Timeline tree: y = the drawing's date (top → bottom), x = its branch. A drawing's longest child continues in the
 // same column, other children start a new column to the right, so the longest run of work is a straight line on the left.
 // Lines only run through the gaps between days and down empty columns, never through a drawing.
-function treeLayout(images, admin) {
+function treeLayout(all, shown, admin) {
+  const linked = new Set(all.flatMap((i) => (i.parents.length ? [i.id, ...i.parents] : [])))
+  const images = bridge(all, shown)
   const by = new Map(images.map((i) => [i.id, i]))
   const kids = new Map(), parent = new Map()
   images.forEach((i) => {
@@ -36,27 +50,27 @@ function treeLayout(images, admin) {
     ch.forEach((c, n) => place(c, n === 0 ? lane : lanes++, y + DAY))
   }
   // trees first; drawings with no links at all only show for the admin, in columns on the right
-  images.filter((i) => !parent.has(i.id) && (admin || kids.has(i.id)))
+  images.filter((i) => !parent.has(i.id) && (admin || linked.has(i.id)))
     .sort((a, b) => !kids.has(a.id) - !kids.has(b.id) || deep(b.id) - deep(a.id) || day(a.date) - day(b.date))
     .forEach((r) => place(r.id, lanes++, 0))
 
   const nodes = images.filter((i) => pos.has(i.id)).map((i) => ({ i, ...pos.get(i.id), tip: parent.has(i.id) && !kids.has(i.id) }))
   const edges = images.flatMap((i) => i.parents.filter((p) => pos.has(p) && pos.has(i.id)).map((p) => {
     const a = pos.get(p), b = pos.get(i.id), sx = a.x + W / 2, sy = a.y + H, tx = b.x + W / 2
-    return { p, c: i.id, d: sx === tx ? `M${sx} ${sy}V${b.y}` : `M${sx} ${sy}V${sy + 20}H${tx}V${b.y}` }
+    return { p, c: i.id, direct: i.direct.includes(p), d: sx === tx ? `M${sx} ${sy}V${b.y}` : `M${sx} ${sy}V${sy + 20}H${tx}V${b.y}` }
   }))
   const height = Math.max(0, ...nodes.map((n) => n.y)) + H + PAD
   return { nodes, edges, width: PAD * 2 + Math.max(0, lanes - 1) * LANE + W, height }
 }
 
 // A plain scrolling page: native scroll bar, wheel, touch and keys (↑/↓, PageUp/PageDown, Home/End).
-export default function Graph({ me, images }) {
+export default function Graph({ me, images, shown }) {
   const admin = !!me.is_admin
   const box = useRef(null)
   const [zoom, setZoom] = useState(null) // null until first fitted to the screen width
   const [connect, setConnect] = useState(false)
   const [from, setFrom] = useState(null)
-  const g = useMemo(() => images && treeLayout(images, admin), [images, admin])
+  const g = useMemo(() => images && treeLayout(images, shown, admin), [images, shown, admin])
   const save = (p) => p.then(() => refresh('/images'))
 
   const fit = (all) => {
@@ -80,6 +94,7 @@ export default function Graph({ me, images }) {
   const unlink = (e) => confirm('Remove this connection?') && save(api(`/edges/${e.p}/${e.c}`, 'DELETE'))
 
   if (!g) return null
+  if (!g.nodes.length) return <Center h="60dvh"><Text c="dimmed">Nothing to show here.</Text></Center>
   return (
     <div className="graph">
       <div ref={box} className="gscroll" tabIndex={-1}>
@@ -90,10 +105,10 @@ export default function Graph({ me, images }) {
                 <path d="M0 0L10 5L0 10z" fill="currentColor" />
               </marker>
             </defs>
-            {g.edges.map((e) => (
-              <g key={`${e.p}-${e.c}`} className={admin && !connect ? 'gedit' : ''} onClick={admin && !connect ? () => unlink(e) : undefined}>
-                <path d={e.d} className="gedge" markerEnd="url(#garrow)" />
-                {admin && !connect && <path d={e.d} className="ghit"><title>Remove connection</title></path>}
+            {g.edges.map((e) => ({ ...e, edit: admin && !connect && e.direct })).map((e) => (
+              <g key={`${e.p}-${e.c}`} className={e.edit ? 'gedit' : ''} onClick={e.edit ? () => unlink(e) : undefined}>
+                <path d={e.d} className={'gedge' + (e.direct ? '' : ' skip')} markerEnd="url(#garrow)" />
+                {e.edit && <path d={e.d} className="ghit"><title>Remove connection</title></path>}
               </g>
             ))}
           </svg>
