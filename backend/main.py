@@ -40,6 +40,8 @@ with closing(sqlite3.connect(DB)) as c:
         w INT, h INT, full BLOB, thumb BLOB, created_at INT);
     CREATE TABLE IF NOT EXISTS edges(parent INT REFERENCES images ON DELETE CASCADE,
         child INT REFERENCES images ON DELETE CASCADE, PRIMARY KEY(parent, child));
+    CREATE TABLE IF NOT EXISTS links(a INT REFERENCES images ON DELETE CASCADE,
+        b INT REFERENCES images ON DELETE CASCADE, PRIMARY KEY(a, b), CHECK(a < b)); -- associated drawings, no direction
     CREATE TABLE IF NOT EXISTS comments(id INTEGER PRIMARY KEY, image_id INT NOT NULL REFERENCES images ON DELETE CASCADE,
         user_id INT NOT NULL REFERENCES users ON DELETE CASCADE, body TEXT NOT NULL, shape TEXT, created_at INT);
     CREATE TABLE IF NOT EXISTS image_tags(image_id INT NOT NULL REFERENCES images ON DELETE CASCADE,
@@ -150,10 +152,12 @@ def images(_=Depends(user)):
                 FROM images ORDER BY date DESC, id DESC""")
     edges = q("SELECT parent, child FROM edges")
     tags = q("SELECT image_id, tag FROM image_tags ORDER BY tag")
+    links = q("SELECT a, b FROM links UNION SELECT b, a FROM links")  # both ways round
     for r in rows:
         r.update(full=src(r["id"], "full"), thumb=src(r["id"], "thumb"),
                  parents=[e["parent"] for e in edges if e["child"] == r["id"]],
-                 tags=[t["tag"] for t in tags if t["image_id"] == r["id"]])
+                 tags=[t["tag"] for t in tags if t["image_id"] == r["id"]],
+                 links=[l["b"] for l in links if l["a"] == r["id"]])
     return rows
 
 
@@ -174,6 +178,15 @@ def set_parents(iid, parents):
         if p != iid: q("INSERT OR IGNORE INTO edges VALUES(?,?)", (p, iid))
 
 
+def link(a, b):
+    if a != b: q("INSERT OR IGNORE INTO links VALUES(?,?)", (min(a, b), max(a, b)))
+
+
+def set_links(iid, others):
+    q("DELETE FROM links WHERE ? IN (a, b)", (iid,))
+    for o in others: link(iid, o)
+
+
 # a tag exists as long as some drawing has it; "Ink" and "ink" are the same tag, spelled the way it was first used
 def set_tags(iid, tags):
     q("DELETE FROM image_tags WHERE image_id=?", (iid,))
@@ -187,7 +200,7 @@ def set_tags(iid, tags):
 @app.post("/images")
 def upload(file: UploadFile = File(...), title: str = Form(""), description: str = Form(""),
            date: str = Form(""), parents: str = Form("[]"), tags: str = Form("[]"),
-           branch: str = Form("", max_length=60), _=Depends(admin)):
+           links: str = Form("[]"), branch: str = Form("", max_length=60), _=Depends(admin)):
     try: im = ImageOps.exif_transpose(Image.open(file.file)).convert("RGB")  # fixes sideways phone photos
     except Exception: raise HTTPException(400, "Unsupported image")
     date = date or time.strftime("%Y-%m-%d")
@@ -198,6 +211,7 @@ def upload(file: UploadFile = File(...), title: str = Form(""), description: str
             (title or date, description, date, w, h, full, jpeg(im, 480), int(time.time())), one=True)["id"]
     set_parents(iid, json.loads(parents))
     set_tags(iid, json.loads(tags))
+    set_links(iid, json.loads(links))
     name_branch(iid, branch)
     return {"id": iid}
 
@@ -208,6 +222,7 @@ class ImageEdit(BaseModel):
     date: str
     parents: list[int] = []
     tags: Optional[list[str]] = None  # None = leave as they are
+    links: Optional[list[int]] = None  # same
     branch: Optional[str] = Field(None, max_length=60)  # same
 
 
@@ -218,6 +233,7 @@ def edit(iid: int, b: ImageEdit, _=Depends(admin)):
     q("UPDATE images SET title=?,description=?,date=? WHERE id=?", (b.title or b.date, b.description, b.date, iid))
     set_parents(iid, b.parents)
     if b.tags is not None: set_tags(iid, b.tags)
+    if b.links is not None: set_links(iid, b.links)
     # only a label that was changed: an untouched one still goes when the drawing is disconnected
     if b.branch is not None and b.branch.strip() != (old["branch"] or ""): name_branch(iid, b.branch)
     return {"id": iid}
@@ -259,6 +275,23 @@ def add_edge(b: EdgeIn, _=Depends(admin)):
 def del_edge(parent: int, child: int, _=Depends(admin)):
     q("DELETE FROM edges WHERE parent=? AND child=?", (parent, child))
     unbranch(child)
+    return {"ok": True}
+
+
+class LinkIn(BaseModel):
+    a: int
+    b: int
+
+
+@app.post("/links")
+def add_link(b: LinkIn, _=Depends(admin)):
+    link(b.a, b.b)
+    return {"ok": True}
+
+
+@app.delete("/links/{a}/{b}")
+def del_link(a: int, b: int, _=Depends(admin)):
+    q("DELETE FROM links WHERE a=? AND b=?", (min(a, b), max(a, b)))
     return {"ok": True}
 
 

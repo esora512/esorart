@@ -47,6 +47,7 @@ a { color: var(--mantine-color-blue-4); }
 .gcanvas svg { position: absolute; inset: 0; pointer-events: none; color: var(--mantine-color-dark-3); }
 .gedge { fill: none; stroke: currentColor; stroke-width: 2; }
 .gedge.skip { stroke-dasharray: 6 6; }
+.gedge.assoc { stroke: var(--mantine-color-cyan-5); stroke-dasharray: 1 7; stroke-width: 3; stroke-linecap: round; }
 .ghit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; cursor: pointer; }
 .gedit { cursor: pointer; }
 .gedit:hover .gedge { stroke: var(--mantine-color-red-5); }
@@ -55,6 +56,7 @@ a { color: var(--mantine-color-blue-4); }
 .gnode:hover { border-color: var(--mantine-color-dark-2); }
 .gnode.tip { border-color: var(--mantine-color-yellow-5); box-shadow: 0 0 12px var(--mantine-color-yellow-8); }
 .gnode.from { border-color: var(--mantine-color-blue-5); box-shadow: 0 0 12px var(--mantine-color-blue-7); }
+.gnode.tagged { border-color: var(--mantine-color-green-5); box-shadow: 0 0 12px var(--mantine-color-green-7); }
 .gnode img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .gtitle, .gbranch { position: absolute; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gtitle { left: 0; right: 0; bottom: 0; padding: 3px 6px; background: rgb(0 0 0 / 60%); }

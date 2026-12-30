@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router'
-import { Button, Center, Group, Text } from '@mantine/core'
+import { Autocomplete, Button, Center, Group, Text } from '@mantine/core'
 import { mutate as refresh } from 'swr'
-import { api, img } from './api'
+import { allTags, api, img } from './api'
 
 const W = 150, H = 160, PAD = 40
 const DAY = 200, LANE = 190 // px per day (down), px per branch (across)
@@ -25,7 +25,7 @@ function bridge(images, shown) {
 // same column, other children start a new column to the right, so the longest run of work is a straight line on the left.
 // Lines only run through the gaps between days and down empty columns, never through a drawing.
 function treeLayout(all, shown, admin) {
-  const linked = new Set(all.flatMap((i) => (i.parents.length ? [i.id, ...i.parents] : [])))
+  const linked = new Set(all.flatMap((i) => (i.parents.length || i.links?.length ? [i.id, ...i.parents] : [])))
   const images = bridge(all, shown)
   const by = new Map(images.map((i) => [i.id, i]))
   const kids = new Map(), parent = new Map()
@@ -59,8 +59,14 @@ function treeLayout(all, shown, admin) {
     const a = pos.get(p), b = pos.get(i.id), sx = a.x + W / 2, sy = a.y + H, tx = b.x + W / 2
     return { p, c: i.id, direct: i.direct.includes(p), d: sx === tx ? `M${sx} ${sy}V${b.y}` : `M${sx} ${sy}V${sy + 20}H${tx}V${b.y}` }
   }))
+  // associated drawings: a curve from side to side, bowing into the gap on the right when both are in the same column
+  const links = images.flatMap((i) => (i.links || []).filter((o) => i.id < o && pos.has(i.id) && pos.has(o)).map((o) => {
+    const [a, b] = [pos.get(i.id), pos.get(o)].sort((p, r) => p.x - r.x)
+    const x = a.x + W, y = a.y + H / 2, y2 = b.y + H / 2, c = Math.max(30, (b.x - x) / 2)
+    return { a: i.id, b: o, d: a.x === b.x ? `M${x} ${y}C${x + 36} ${y} ${x + 36} ${y2} ${x} ${y2}` : `M${x} ${y}C${x + c} ${y} ${b.x - c} ${y2} ${b.x} ${y2}` }
+  }))
   const height = Math.max(0, ...nodes.map((n) => n.y)) + H + PAD
-  return { nodes, edges, width: PAD * 2 + Math.max(0, lanes - 1) * LANE + W, height }
+  return { nodes, edges, links, width: PAD * 2 + Math.max(0, lanes - 1) * LANE + W, height }
 }
 
 // A plain scrolling page: native scroll bar, wheel, touch and keys (↑/↓, PageUp/PageDown, Home/End).
@@ -68,8 +74,11 @@ export default function Graph({ me, images, shown }) {
   const admin = !!me.is_admin
   const box = useRef(null)
   const [zoom, setZoom] = useState(null) // null until first fitted to the screen width
-  const [connect, setConnect] = useState(false)
+  const [mode, setMode] = useState(null) // what clicking a drawing does: null (open it), 'connect', 'link' or 'tag'
   const [from, setFrom] = useState(null)
+  const [tag, setTag] = useState('')
+  const [busy, setBusy] = useState(false)
+  const tagInput = useRef(null)
   const g = useMemo(() => images && treeLayout(images, shown, admin), [images, shown, admin])
   const save = (p) => p.then(() => refresh('/images'))
 
@@ -78,20 +87,38 @@ export default function Graph({ me, images, shown }) {
     if (el && g) setZoom(Math.min(1, (el.clientWidth - 16) / g.width, all ? el.clientHeight / g.height : 1))
   }
   useLayoutEffect(() => { if (g && zoom == null) fit(false) }, [g, zoom])
-  useEffect(() => box.current?.focus({ preventScroll: true }), [g]) // so the keys scroll right away
+  useEffect(() => { // so the keys scroll right away
+    if (document.activeElement !== tagInput.current || !tagInput.current) box.current?.focus({ preventScroll: true })
+  }, [g])
   const scroll = (top) => box.current?.scrollTo({ top, behavior: 'smooth' })
 
   const rename = (i) => {
     const name = prompt('Branch label (starts at this drawing; empty removes it)', i.branch || '')
     if (name != null && name.trim() !== (i.branch || '')) save(api(`/images/${i.id}/branch`, 'PUT', { name }))
   }
-  // connect mode: click the earlier drawing, then the one that comes after it
+  const switchMode = (m) => { setMode(mode === m ? null : m); setFrom(null) }
+  // connect mode: click the earlier drawing, then the one that comes after it; link mode: click any two
   const pick = (id) => {
     if (from == null) return setFrom(id)
-    if (from !== id) save(api('/edges', 'POST', { parent: from, child: id }))
+    if (from !== id) save(mode === 'link' ? api('/links', 'POST', { a: from, b: id }) : api('/edges', 'POST', { parent: from, child: id }))
     setFrom(null)
   }
+  // tag mode: click drawings to add the chosen tag, or to remove it where it's already there
+  const name = tag.trim().replace(/\s+/g, ' ')
+  const same = (t) => t.toLowerCase() === name.toLowerCase()
+  const toggleTag = async (id) => {
+    if (!name) return tagInput.current?.focus()
+    if (busy) return
+    const { title, description, date, parents, tags = [] } = images.find((i) => i.id === id) // not the node: its parents may be bridged
+    setBusy(true)
+    try {
+      await save(api(`/images/${id}`, 'PATCH', { title, description: description || '', date, parents,
+        tags: tags.some(same) ? tags.filter((t) => !same(t)) : [...tags, name] }))
+    } catch (e) { alert(`Couldn't save the tag: ${e.message}`) } finally { setBusy(false) }
+  }
+  const click = mode === 'tag' ? toggleTag : mode ? pick : null
   const unlink = (e) => confirm('Remove this connection?') && save(api(`/edges/${e.p}/${e.c}`, 'DELETE'))
+  const unassociate = (l) => confirm('Remove this association?') && save(api(`/links/${l.a}/${l.b}`, 'DELETE'))
 
   if (!g) return null
   if (!g.nodes.length) return <Center h="60dvh"><Text c="dimmed">Nothing to show here.</Text></Center>
@@ -105,17 +132,23 @@ export default function Graph({ me, images, shown }) {
                 <path d="M0 0L10 5L0 10z" fill="currentColor" />
               </marker>
             </defs>
-            {g.edges.map((e) => ({ ...e, edit: admin && !connect && e.direct })).map((e) => (
+            {g.edges.map((e) => ({ ...e, edit: admin && !click && e.direct })).map((e) => (
               <g key={`${e.p}-${e.c}`} className={e.edit ? 'gedit' : ''} onClick={e.edit ? () => unlink(e) : undefined}>
                 <path d={e.d} className={'gedge' + (e.direct ? '' : ' skip')} markerEnd="url(#garrow)" />
                 {e.edit && <path d={e.d} className="ghit"><title>Remove connection</title></path>}
               </g>
             ))}
+            {g.links.map((l) => (
+              <g key={`${l.a}~${l.b}`} className={admin && !click ? 'gedit' : ''} onClick={admin && !click ? () => unassociate(l) : undefined}>
+                <path d={l.d} className="gedge assoc" />
+                {admin && !click && <path d={l.d} className="ghit"><title>Remove association</title></path>}
+              </g>
+            ))}
           </svg>
           {g.nodes.map(({ i, x, y, tip }) => (
             <Link key={i.id} to={`/i/${i.id}`} style={{ left: x, top: y }}
-              className={'gnode' + (tip ? ' tip' : '') + (from === i.id ? ' from' : '')}
-              onClick={connect ? (e) => { e.preventDefault(); pick(i.id) } : undefined}
+              className={'gnode' + (tip ? ' tip' : '') + (from === i.id ? ' from' : '') + (mode === 'tag' && i.tags?.some(same) ? ' tagged' : '')}
+              onClick={click ? (e) => { e.preventDefault(); click(i.id) } : undefined}
               onContextMenu={admin ? (e) => { e.preventDefault(); rename(i) } : undefined}>
               <img src={img(i.thumb)} alt="" loading="lazy" draggable={false} />
               {i.branch && <span className="gbranch">{i.branch}</span>}
@@ -129,9 +162,19 @@ export default function Graph({ me, images, shown }) {
         <Button size="xs" variant="default" onClick={() => scroll(box.current.scrollHeight)}>↓ End</Button>
         <Button size="xs" variant="default" onClick={() => fit(true)}>Fit all</Button>
         <Button size="xs" variant="default" onClick={() => fit(false)}>Fit width</Button>
-        {admin && <Button size="xs" variant={connect ? 'filled' : 'default'} onClick={() => { setConnect((c) => !c); setFrom(null) }}
+        {mode === 'tag' && <Autocomplete ref={tagInput} size="xs" aria-label="Tag to add" placeholder="Pick or type a tag" maxLength={40} autoFocus
+          value={tag} onChange={setTag} data={allTags(images)} />}
+        {admin && <Button size="xs" variant={mode === 'tag' ? 'filled' : 'default'} onClick={() => switchMode('tag')}
+          title="Choose a tag, then click drawings to add or remove it.">
+          {mode === 'tag' ? 'Done' : 'Tag'}
+        </Button>}
+        {admin && <Button size="xs" variant={mode === 'connect' ? 'filled' : 'default'} onClick={() => switchMode('connect')}
           title="Click a drawing, then the one that comes after it. Right-click a drawing to label its branch.">
-          {connect ? (from == null ? 'Pick first…' : 'Pick next…') : 'Connect'}
+          {mode === 'connect' ? (from == null ? 'Pick first…' : 'Pick next…') : 'Comes after'}
+        </Button>}
+        {admin && <Button size="xs" variant={mode === 'link' ? 'filled' : 'default'} onClick={() => switchMode('link')}
+          title="Click two related drawings to link them, in any order.">
+          {mode === 'link' ? (from == null ? 'Pick one…' : 'Pick other…') : 'Associate'}
         </Button>}
       </Group>
     </div>

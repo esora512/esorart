@@ -12,7 +12,7 @@ import { TagFilter } from './Tags'
 export default function App() {
   const { data: me, isLoading } = useApi('/me')
   const { data: images } = useApi(me ? '/images' : null)
-  const hasGraph = me?.is_admin || images?.some((i) => i.parents.length)
+  const hasGraph = me?.is_admin || images?.some((i) => i.parents.length || i.links?.length)
   // tag filter, shared by the feed and the graph: only drawings that have all the selected tags
   const [picked, setPicked] = useState([])
   const tags = useMemo(() => allTags(images), [images])
